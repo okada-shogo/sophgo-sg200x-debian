@@ -1,0 +1,116 @@
+diff --git a/arch/riscv/include/asm/thread_info.h b/arch/riscv/include/asm/thread_info.h
+index 9fac2f79d..77d899b86 100644
+--- a/arch/riscv/include/asm/thread_info.h
++++ b/arch/riscv/include/asm/thread_info.h
+@@ -96,7 +96,8 @@ struct thread_info {
+ #define TIF_SYSCALL_TRACEPOINT  6       /* syscall tracepoint instrumentation */
+ #define TIF_SYSCALL_AUDIT	7	/* syscall auditing */
+ #define TIF_SECCOMP		8	/* syscall secure computing */
+-#define TIF_UPROBE		9	/* uprobe breakpoint or singlestep */
++#define TIF_NOTIFY_SIGNAL	9	/* signal notifications exist */
++#define TIF_UPROBE		10	/* uprobe breakpoint or singlestep */
+ #define TIF_32BIT		11	/* 32bit process */
+ 
+ #define _TIF_SYSCALL_TRACE	(1 << TIF_SYSCALL_TRACE)
+@@ -106,10 +107,12 @@ struct thread_info {
+ #define _TIF_SYSCALL_TRACEPOINT	(1 << TIF_SYSCALL_TRACEPOINT)
+ #define _TIF_SYSCALL_AUDIT	(1 << TIF_SYSCALL_AUDIT)
+ #define _TIF_SECCOMP		(1 << TIF_SECCOMP)
++#define _TIF_NOTIFY_SIGNAL	(1 << TIF_NOTIFY_SIGNAL)
+ #define _TIF_UPROBE		(1 << TIF_UPROBE)
+ 
+ #define _TIF_WORK_MASK \
+-	(_TIF_NOTIFY_RESUME | _TIF_SIGPENDING | _TIF_NEED_RESCHED | _TIF_UPROBE)
++	(_TIF_NOTIFY_RESUME | _TIF_SIGPENDING | _TIF_NEED_RESCHED | \
++	 _TIF_NOTIFY_SIGNAL | _TIF_UPROBE)
+ 
+ #define _TIF_SYSCALL_WORK \
+ 	(_TIF_SYSCALL_TRACE | _TIF_SYSCALL_TRACEPOINT | _TIF_SYSCALL_AUDIT | \
+diff --git a/drivers/staging/android/ion/ion.c b/drivers/staging/android/ion/ion.c
+index b37199e01..7bac94cad 100644
+--- a/drivers/staging/android/ion/ion.c
++++ b/drivers/staging/android/ion/ion.c
+@@ -906,10 +906,10 @@ static int ion_device_create(void)
+ }
+ subsys_initcall(ion_device_create);
+ #ifdef CONFIG_ION_CVITEK
+-#include <linux/syscalls.h>
++#include <linux/fdtable.h>
+ void ion_free(pid_t pid, int fd)
+ {
+-	ksys_close(fd);
++	close_fd(fd);
+ }
+ EXPORT_SYMBOL(ion_free);
+ #endif
+diff --git a/include/linux/mmc/card.h b/include/linux/mmc/card.h
+index 93584bf37..1df85981c 100644
+--- a/include/linux/mmc/card.h
++++ b/include/linux/mmc/card.h
+@@ -270,6 +270,7 @@ struct mmc_card {
+ #define MMC_QUIRK_BROKEN_IRQ_POLLING	(1<<11)	/* Polling SDIO_CCCR_INTx could create a fake interrupt */
+ #define MMC_QUIRK_TRIM_BROKEN	(1<<12)		/* Skip trim */
+ #define MMC_QUIRK_BROKEN_HPI	(1<<13)		/* Disable broken HPI support */
++#define MMC_QUIRK_BROKEN_SD_DISCARD	(1<<14)	/* Disable broken SD discard support */
+ #define MMC_QUIRK_EXTRA_LONG_READ_TIME (1<<14)	/* For Micron eMMC need very long read time after power loss boot */
+ 
+ 	bool			reenable_cmdq;	/* Re-enable Command Queue */
+diff --git a/include/linux/netdevice.h b/include/linux/netdevice.h
+index 0648c25eb..3b22db7af 100644
+--- a/include/linux/netdevice.h
++++ b/include/linux/netdevice.h
+@@ -3916,6 +3916,15 @@ int put_user_ifreq(struct ifreq *ifr, void __user *arg);
+ int dev_ioctl(struct net *net, unsigned int cmd, struct ifreq *ifr,
+ 		bool *need_copyout);
+ int dev_ifconf(struct net *net, struct ifconf __user *ifc);
++
++typedef int gifconf_func_t(struct net_device * dev, char __user * bufptr,
++			   int len, int size);
++int register_gifconf(unsigned int family, gifconf_func_t *gifconf);
++static inline int unregister_gifconf(unsigned int family)
++{
++	return register_gifconf(family, NULL);
++}
++
+ int dev_ethtool(struct net *net, struct ifreq *);
+ unsigned int dev_get_flags(const struct net_device *);
+ int __dev_change_flags(struct net_device *dev, unsigned int flags,
+diff --git a/kernel/module.c b/kernel/module.c
+index 5a49ed78d..cac59939b 100644
+--- a/kernel/module.c
++++ b/kernel/module.c
+@@ -3956,7 +3956,7 @@ static int load_module(struct load_info *info, const char __user *uargs,
+ 	flags |= (MODULE_INIT_IGNORE_MODVERSIONS | MODULE_INIT_IGNORE_VERMAGIC);
+ #endif
+ 
+-	err = elf_header_check(info);
++	err = elf_validity_check(info);
+ 	if (err) {
+ 		pr_err("Module has invalid ELF structures\n");
+ 		goto free_copy;
+diff --git a/net/core/dev_ioctl.c b/net/core/dev_ioctl.c
+index 90e122c7a..06f8b9ed5 100644
+--- a/net/core/dev_ioctl.c
++++ b/net/core/dev_ioctl.c
+@@ -186,10 +186,10 @@ static int dev_ifsioc_locked(struct net *net, struct ifreq *ifr, unsigned int cm
+ 	case SIOCGIFHWADDR:
+ 		if (!dev->addr_len)
+ 			memset(ifr->ifr_hwaddr.sa_data, 0,
+-			       sizeof(ifr->ifr_hwaddr.sa_data));
++			       sizeof(ifr->ifr_hwaddr.sa_data_min));
+ 		else
+ 			memcpy(ifr->ifr_hwaddr.sa_data, dev->dev_addr,
+-			       min(sizeof(ifr->ifr_hwaddr.sa_data),
++			       min(sizeof(ifr->ifr_hwaddr.sa_data_min),
+ 				   (size_t)dev->addr_len));
+ 		ifr->ifr_hwaddr.sa_family = dev->type;
+ 		return 0;
+@@ -334,7 +334,7 @@ static int dev_ifsioc(struct net *net, struct ifreq *ifr, unsigned int cmd)
+ 		if (ifr->ifr_hwaddr.sa_family != dev->type)
+ 			return -EINVAL;
+ 		memcpy(dev->broadcast, ifr->ifr_hwaddr.sa_data,
+-		       min(sizeof(ifr->ifr_hwaddr.sa_data),
++		       min(sizeof(ifr->ifr_hwaddr.sa_data_min),
+ 			   (size_t)dev->addr_len));
+ 		call_netdevice_notifiers(NETDEV_CHANGEADDR, dev);
+ 		return 0;
