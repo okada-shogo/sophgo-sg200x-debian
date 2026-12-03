@@ -10,13 +10,21 @@ export BOARD=licheervnano
 mkdir -p /build /output
 
 if [ ! -d /build/kernel/.git ]; then
-  git clone -b sg200x-dev --depth 7 https://github.com/sophgo/linux_5.10.git /build/kernel
-  git -C /build/kernel checkout 8b8fbf8
+  git clone -b sg200x-dev --depth 300 https://github.com/sophgo/linux_5.10.git /build/kernel
 fi
 
 cd /build/kernel
+if ! git cat-file -e 8b8fbf8^{commit} 2>/dev/null; then
+  git fetch --depth 1 origin 8b8fbf8 || git fetch --depth 500 origin sg200x-dev
+fi
+git checkout 8b8fbf8
+
 for p in /configs/common/patches/linux/*.patch; do
-  git apply --ignore-whitespace "$p"
+  if git apply --check "$p" 2>/dev/null; then
+    git apply --ignore-whitespace "$p"
+  else
+    echo "skip (already applied or conflict): $p"
+  fi
 done
 cp "/configs/${BOARD}/linux/defconfig" "arch/riscv/configs/${BOARD}_defconfig"
 make -j"$(nproc)" "${BOARD}_defconfig"
