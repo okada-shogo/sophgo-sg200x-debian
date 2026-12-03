@@ -28,15 +28,20 @@ for p in /configs/common/patches/linux/*.patch; do
 done
 cp "/configs/${BOARD}/linux/defconfig" "arch/riscv/configs/${BOARD}_defconfig"
 make -j"$(nproc)" "${BOARD}_defconfig"
+
+# Match the release image's vermagic: -<kernel commit date>-<KERNELREV>
+LV=$(git log -1 --format=%at | xargs -I{} date -d @{} +-%Y%m%d-2)
+sed -i "s/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION=\"${LV}\"/" .config
+echo "CONFIG_LOCALVERSION=${LV}"
 make -j"$(nproc)" modules_prepare
 
 if [ ! -d /build/osdrv/.git ]; then
   git clone --filter=blob:none --sparse https://github.com/sipeed/LicheeRV-Nano-Build.git /build/osdrv
-  git -C /build/osdrv sparse-checkout set \
-    osdrv/interdrv/v2/tpu \
-    osdrv/interdrv/v2/include \
-    osdrv/interdrv/v2/Makefile.interdrv.param
 fi
+git -C /build/osdrv sparse-checkout set osdrv/interdrv/v2 || {
+  git -C /build/osdrv sparse-checkout init --cone
+  git -C /build/osdrv sparse-checkout set osdrv/interdrv/v2
+}
 
 cd /build/osdrv/osdrv/interdrv/v2/tpu
 make -j"$(nproc)" KERNEL_DIR=/build/kernel CHIP_CODE=mars
